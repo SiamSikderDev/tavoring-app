@@ -1,0 +1,146 @@
+@import "tailwindcss";
+
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --v2-bg: #141517;
+  --v2-card: #1e1f22;
+  --v2-pill: #26272b;
+  --v2-border: #2e3036;
+  --v2-text: #f6f7f9;
+  --v2-muted: #8e929b;
+  --v2-lime: #d7ff66;
+  --v2-accent-ink: #111214;
+  --v2-ink: #111214;
+  --v2-lavender: #8b7cff;
+  --v2-white: #ffffff;
+  --v2-danger: #ff6b5e;
+  --v2-font-sans: "Plus Jakarta Sans", Inter, system-ui, -apple-system, sans-serif;
+  --v2-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --accent: #d7ff66;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --v2-bg: #f4f5f2;
+  --v2-card: #ffffff;
+  --v2-pill: #eceee9;
+  --v2-border: #dfe2db;
+  --v2-text: #111214;
+  --v2-muted: #5f646e;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  background: transparent;
+  margin: 0;
+}
+
+body {
+  font-family: var(--v2-font-sans);
+  color: var(--v2-text);
+  user-select: none;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Custom crisp scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--v2-border);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--v2-muted);
+}
+
+input[type="range"] {
+  accent-color: var(--v2-lime);
+}
+
+/* Dynamic Accent Color mapping across every studio, button, pill & border */
+.bg-\[\#D7FF66\] {
+  background-color: var(--v2-lime) !important;
+}
+.hover\:bg-\[\#D7FF66\]:hover {
+  background-color: var(--v2-lime) !important;
+}
+.hover\:bg-\[\#C6F04D\]:hover {
+  background-color: var(--v2-lime) !important;
+  filter: brightness(0.94);
+}
+.bg-\[\#D7FF66\].text-\[\#111214\] {
+  color: var(--v2-accent-ink) !important;
+}
+.hover\:text-\[\#111214\]:hover.hover\:bg-\[\#D7FF66\]:hover {
+  color: var(--v2-accent-ink) !important;
+}
+.text-\[\#D7FF66\] {
+  color: var(--v2-lime) !important;
+}
+.hover\:text-\[\#D7FF66\]:hover {
+  color: var(--v2-lime) !important;
+}
+.border-\[\#D7FF66\] {
+  border-color: var(--v2-lime) !important;
+}
+.hover\:border-\[\#D7FF66\]:hover {
+  border-color: var(--v2-lime) !important;
+}
+.accent-\[\#D7FF66\] {
+  accent-color: var(--v2-lime) !important;
+}
+
+/* Automatic cohesive Light Theme mapping across all Bento surfaces & studios */
+:root[data-theme="light"] .bg-\[\#141517\] {
+  background-color: #f4f5f2 !important;
+}
+:root[data-theme="light"] .bg-\[\#1E1F22\] {
+  background-color: #ffffff !important;
+}
+:root[data-theme="light"] .bg-\[\#26272B\] {
+  background-color: #eceee9 !important;
+}
+:root[data-theme="light"] .hover\:bg-\[\#26272B\]:hover {
+  background-color: #e4e7e0 !important;
+}
+:root[data-theme="light"] .hover\:bg-\[\#2E3036\]:hover {
+  background-color: #dadED6 !important;
+}
+:root[data-theme="light"] .border-\[\#2E3036\] {
+  border-color: #dfe2db !important;
+}
+:root[data-theme="light"] .text-\[\#F6F7F9\] {
+  color: #111214 !important;
+}
+:root[data-theme="light"] .hover\:text-\[\#F6F7F9\]:hover {
+  color: #111214 !important;
+}
+:root[data-theme="light"] .text-\[\#8E929B\] {
+  color: #5f646e !important;
+}
+:root[data-theme="light"] .placeholder-\[\#8E929B\]::placeholder {
+  color: #777c85 !important;
+}
+/* Crisp high-contrast action circle buttons: white in dark mode -> obsidian in light mode */
+:root[data-theme="light"] .bg-\[\#FFFFFF\].text-\[\#111214\] {
+  background-color: #111214 !important;
+  color: #ffffff !important;
+}
+/* Keep dark ink + white icon intact on solid dark buttons inside lime cards */
+:root[data-theme="light"] [data-keep-dark] {
+  background-color: #111214 !important;
+  color: #f6f7f9 !important;
+}
+/* Keep white text on lavender badges */
+:root[data-theme="light"] .bg-\[\#8B7CFF\] {
+  color: #ffffff !important;
+}
