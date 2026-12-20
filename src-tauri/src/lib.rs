@@ -269,6 +269,7 @@ fn show_ring(app: &AppHandle, payload: RingPayload, x: f64, y: f64) -> f64 {
             (x - RING_CX * s) as i32,
             (y - RING_CY * s) as i32,
         ));
+        RING_OPEN_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let _ = w.show();
         let _ = w.set_always_on_top(true);
         let _ = app.emit("ring:open", payload);
@@ -276,6 +277,8 @@ fn show_ring(app: &AppHandle, payload: RingPayload, x: f64, y: f64) -> f64 {
     }
     1.0
 }
+
+static RING_OPEN_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn hide_ring(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("ring") {
@@ -622,7 +625,6 @@ fn close_and_trigger(app: &AppHandle, s: &mut Input) {
     let hover = std::mem::take(&mut s.hover);
     let kind = s.kind.clone();
     let paths: Vec<String> = s.files.iter().map(|f| f.path.clone()).collect();
-    hide_ring(app);
 
     let chosen: Option<&'static str> = if let (Some(parent), Some(sub)) = (hover.parent, hover.sub) {
         sub_tools_for(&kind, parent).get(sub).copied()
@@ -633,7 +635,39 @@ fn close_and_trigger(app: &AppHandle, s: &mut Input) {
     };
 
     if let Some(tool_id) = chosen {
+        let needs_instant_hide = matches!(tool_id, "q.shot" | "q.color" | "q.utils");
+        if needs_instant_hide {
+            hide_ring(app);
+        } else {
+            let (px, py) = if let (Some(parent), Some(sub)) = (hover.parent, hover.sub) {
+                let count = sub_tools_for(&kind, parent).len();
+                let mid = -90.0 + 22.5 + parent as f64 * 45.0;
+                let step = if count <= 2 { 26.0 } else if count >= 5 { 21.0 } else { 24.0 };
+                let start = mid - step * ((count.saturating_sub(1)) as f64 / 2.0);
+                let rad = (start + sub as f64 * step).to_radians();
+                (RING_CX + 166.0 * rad.cos(), RING_CY + 166.0 * rad.sin())
+            } else if let Some(slot) = hover.slot {
+                let rad = (-90.0 + 22.5 + slot as f64 * 45.0).to_radians();
+                (RING_CX + 85.0 * rad.cos(), RING_CY + 85.0 * rad.sin())
+            } else {
+                (RING_CX, RING_CY)
+            };
+
+            if let Some(w) = app.get_webview_window("ring") {
+                let _ = w.emit("ring:pulse", serde_json::json!({ "x": px, "y": py }));
+            }
+            let open_gen = RING_OPEN_GEN.load(std::sync::atomic::Ordering::SeqCst);
+            let app_hide = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(420));
+                if RING_OPEN_GEN.load(std::sync::atomic::Ordering::SeqCst) == open_gen {
+                    hide_ring(&app_hide);
+                }
+            });
+        }
         dispatch_tool(app.clone(), tool_id.to_string(), paths);
+    } else {
+        hide_ring(app);
     }
 }
 

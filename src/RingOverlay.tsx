@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { RINGS, type RingId } from "@/lib/rings";
-import { RadialMenu, type HoverState } from "@/components/RadialMenu";
+import { RadialMenu, type HoverState, type WavePulse } from "@/components/RadialMenu";
 
 export interface FileInfo {
   path: string;
@@ -28,6 +28,7 @@ export default function RingOverlay() {
   const [files, setFiles] = useState<FileInfo[]>([]);
   const [hover, setHover] = useState<HoverState>(EMPTY_HOVER);
   const [open, setOpen] = useState(false);
+  const [pulse, setPulse] = useState<WavePulse | null>(null);
 
   useEffect(() => {
     const u1 = listen<RingPayload>("ring:open", (e) => {
@@ -45,17 +46,31 @@ export default function RingOverlay() {
       setOpen(false);
       setHover(EMPTY_HOVER);
     });
+    const u5 = listen<{ x: number; y: number }>("ring:pulse", (e) => {
+      setPulse({ id: Date.now() + Math.random(), x: e.payload.x, y: e.payload.y });
+    });
     return () => {
       u1.then((f) => f());
       u2.then((f) => f());
       u3.then((f) => f());
       u4.then((f) => f());
+      u5.then((f) => f());
     };
   }, []);
 
   const select = (toolId: string) => {
+    const needsInstantHide =
+      toolId === "q.shot" || toolId === "q.color" || toolId === "q.utils";
+    if (needsInstantHide) {
+      invoke("close_ring");
+      invoke("run_tool", { toolId, paths: files.map((f) => f.path) });
+      return;
+    }
+    // Run tool immediately, let the 420ms chromatic distortion wave sweep across the ring before hiding
     invoke("run_tool", { toolId, paths: files.map((f) => f.path) });
-    invoke("close_ring");
+    window.setTimeout(() => {
+      invoke("close_ring");
+    }, 420);
   };
 
   const totalSize = files.reduce((a, f) => a + f.size, 0);
@@ -73,6 +88,7 @@ export default function RingOverlay() {
         fileName={fileName}
         fileSize={fileSize}
         hoverState={hover}
+        externalPulse={pulse}
         onSelect={select}
       />
     </div>

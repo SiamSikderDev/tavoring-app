@@ -89,21 +89,54 @@ function subPos(slot: number, count: number, idx: number): [number, number] {
   return [RING_CX + SUB_R * Math.cos(rad), RING_CY + SUB_R * Math.sin(rad)];
 }
 
+export interface WavePulse {
+  id: number;
+  x: number;
+  y: number;
+}
+
 interface Props {
   ring: Ring;
   fileName?: string;
   fileSize?: string;
   /** Controlled hover state (driven by Rust global mouse hook while dragging). */
   hoverState?: HoverState;
+  /** Optional external wave pulse triggered from Rust hook release/click. */
+  externalPulse?: WavePulse | null;
   onSelect?: (toolId: string) => void;
 }
 
-export function RadialMenu({ ring, fileName = "photo.heic", fileSize = "2.4 MB", hoverState, onSelect }: Props) {
+export function RadialMenu({
+  ring,
+  fileName = "photo.heic",
+  fileSize = "2.4 MB",
+  hoverState,
+  externalPulse,
+  onSelect,
+}: Props) {
   const [local, setLocal] = useState<HoverState>({ slot: null, parent: null, sub: null });
+  const [waves, setWaves] = useState<WavePulse[]>([]);
+  const [popping, setPopping] = useState(false);
   const h = hoverState ?? local;
   const prevHover = useRef<HoverState>({ slot: null, parent: null, sub: null });
   const isLight = useTheme() === "light";
   const { accent, accentInk } = useAccent();
+
+  const triggerWave = (x: number, y: number) => {
+    const id = Date.now() + Math.random();
+    setWaves((prev) => [...prev.slice(-2), { id, x, y }]);
+    setPopping(true);
+    window.setTimeout(() => setPopping(false), 380);
+    window.setTimeout(() => {
+      setWaves((prev) => prev.filter((w) => w.id !== id));
+    }, 620);
+  };
+
+  useEffect(() => {
+    if (externalPulse) {
+      triggerWave(externalPulse.x, externalPulse.y);
+    }
+  }, [externalPulse?.id]);
 
   const shellFill = isLight ? "#D8DBD4" : "#111214";
   const petalIdleFill = isLight ? "#FFFFFF" : "#28292E";
@@ -134,7 +167,7 @@ export function RadialMenu({ ring, fileName = "photo.heic", fileSize = "2.4 MB",
 
   return (
     <div
-      className="relative select-none"
+      className={`relative select-none ${popping ? "ring-pop-pulse" : ""}`}
       style={{ width: RING_W, height: RING_H, fontFamily: "var(--v2-font-sans)" }}
       onMouseLeave={() => !hoverState && setLocal({ slot: null, parent: null, sub: null })}
     >
@@ -144,12 +177,34 @@ export function RadialMenu({ ring, fileName = "photo.heic", fileSize = "2.4 MB",
         height={RING_H}
         viewBox={`0 0 ${RING_W} ${RING_H}`}
       >
+        <defs>
+          {/* Clip path matching the exact hollow donut shell so the chromatic wave hugs the ring */}
+          <clipPath id="tavoring-donut-clip" clipPathUnits="userSpaceOnUse">
+            <path d={SHELL_DONUT_PATH} clipRule="evenodd" />
+          </clipPath>
+          {/* Iridescent prismatic rim gradient (Lime -> Cyan -> Violet -> Coral -> Gold -> Lime) */}
+          <linearGradient id="tavoring-prism-rim" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stopColor={accent} />
+            <stop offset="28%" stopColor="#38BDF8" />
+            <stop offset="56%" stopColor="#A855F7" />
+            <stop offset="82%" stopColor="#FB7185" />
+            <stop offset="100%" stopColor={accent} />
+          </linearGradient>
+          {/* Subtle liquid optical displacement filter during wavefront */}
+          <filter id="tavoring-liquid-blur" x="-20%" y="-20%" width="140%" height="140%">
+            <feGaussianBlur stdDeviation="3.5" />
+          </filter>
+        </defs>
+
         {/* Solid circular shell with hollow center hole */}
         <path d={SHELL_DONUT_PATH} fill={shellFill} fillRule="evenodd" />
 
         {/* 8 rounded pie petals */}
         {ring.tools.map((tool, i) => {
           const isHot = h.slot === i || h.parent === i;
+          const midA = ((-90 + 22.5 + i * 45) * Math.PI) / 180;
+          const px = RING_CX + ICON_R * Math.cos(midA);
+          const py = RING_CY + ICON_R * Math.sin(midA);
           return (
             <path
               key={tool.id}
@@ -166,12 +221,81 @@ export function RadialMenu({ ring, fileName = "photo.heic", fileSize = "2.4 MB",
               }
               onClick={() => {
                 sfx.ringPetal();
+                triggerWave(px, py);
                 onSelect?.(tool.id);
               }}
             />
           );
         })}
+
+        {/* Luminous prismatic outer & inner rim flash on click (Muse DistortionWaves edge glow) */}
+        {waves.map((w) => (
+          <g key={`rim-${w.id}`} className="pointer-events-none">
+            <circle
+              cx={RING_CX}
+              cy={RING_CY}
+              r={SHELL_R - 1.5}
+              fill="none"
+              stroke="url(#tavoring-prism-rim)"
+              className="ring-rim-prism"
+              filter="url(#tavoring-liquid-blur)"
+            />
+            <circle
+              cx={RING_CX}
+              cy={RING_CY}
+              r={SHELL_R - 1}
+              fill="none"
+              stroke="url(#tavoring-prism-rim)"
+              className="ring-rim-prism"
+            />
+            <circle
+              cx={RING_CX}
+              cy={RING_CY}
+              r={HOLE_R + 1}
+              fill="none"
+              stroke="url(#tavoring-prism-rim)"
+              className="ring-rim-prism"
+            />
+          </g>
+        ))}
       </svg>
+
+      {/* Clipped Liquid Iridescent Gradient Shockwave sweeping across the ring from exact click origin */}
+      {waves.length > 0 && (
+        <div
+          className="pointer-events-none absolute inset-0"
+          style={{ clipPath: "url(#tavoring-donut-clip)" }}
+        >
+          {waves.map((w) => (
+            <div key={w.id} className="absolute inset-0">
+              {/* Main prismatic chromatic wave band */}
+              <div
+                className="ring-wave-prism absolute rounded-full"
+                style={{
+                  left: w.x,
+                  top: w.y,
+                  width: 240,
+                  height: 240,
+                  background: `radial-gradient(circle, transparent 28%, ${accent}cc 44%, #38bdf8cc 56%, #a855f7d9 68%, #fb7185cc 78%, transparent 90%)`,
+                  mixBlendMode: isLight ? "normal" : "screen",
+                }}
+              />
+              {/* Bright specular liquid leading edge */}
+              <div
+                className="ring-wave-specular absolute rounded-full"
+                style={{
+                  left: w.x,
+                  top: w.y,
+                  width: 220,
+                  height: 220,
+                  background: `radial-gradient(circle, transparent 42%, rgba(255,255,255,0.85) 54%, ${accent}99 62%, transparent 74%)`,
+                  mixBlendMode: isLight ? "overlay" : "screen",
+                }}
+              />
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Petal icons */}
       {ring.tools.map((tool, i) => {
@@ -212,6 +336,7 @@ export function RadialMenu({ ring, fileName = "photo.heic", fileSize = "2.4 MB",
               onMouseEnter={() => !hoverState && setLocal({ slot: h.parent, parent: h.parent, sub: idx })}
               onClick={() => {
                 sfx.ringSub();
+                triggerWave(sx, sy);
                 onSelect?.(sub.id);
               }}
               className="absolute flex flex-col items-center justify-center gap-0.5 rounded-full border text-center font-bold transition-all duration-100"
