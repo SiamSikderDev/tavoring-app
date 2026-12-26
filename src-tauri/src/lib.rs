@@ -1632,8 +1632,73 @@ fn get_default_download_dir() -> String {
     downloader::default_download_dir().to_string_lossy().to_string()
 }
 
+#[cfg(target_os = "windows")]
+fn acquire_single_instance_lock() -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateMutexW(
+            lp_mutex_attributes: *mut std::ffi::c_void,
+            b_initial_owner: i32,
+            lp_name: *const u16,
+        ) -> *mut std::ffi::c_void;
+        fn GetLastError() -> u32;
+    }
+    const ERROR_ALREADY_EXISTS: u32 = 183;
+    let name: Vec<u16> = "Local\\TavoRingDesktopSingleInstance\0"
+        .encode_utf16()
+        .collect();
+    unsafe {
+        let handle = CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr());
+        if handle.is_null() {
+            return true;
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            return false;
+        }
+        // Keep handle alive for the lifetime of the process
+        std::mem::forget(handle);
+        true
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn acquire_single_instance_lock() -> bool {
+    use std::fs::OpenOptions;
+    let path = std::env::temp_dir().join("tavoring_single_instance.lock");
+    let pid = std::process::id();
+    if let Ok(existing) = std::fs::read_to_string(&path) {
+        if let Ok(old_pid) = existing.trim().parse::<u32>() {
+            if old_pid != pid {
+                let alive = std::process::Command::new("kill")
+                    .args(["-0", &old_pid.to_string()])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                if alive {
+                    return false;
+                }
+            }
+        }
+    }
+    if let Ok(mut f) = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&path)
+    {
+        use std::io::Write;
+        let _ = write!(f, "{pid}");
+    }
+    true
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if !acquire_single_instance_lock() {
+        return;
+    }
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             close_ring,

@@ -32,38 +32,62 @@ export default function RingOverlay() {
   const [pulse, setPulse] = useState<WavePulse | null>(null);
 
   useEffect(() => {
-    const u1 = listen<RingPayload>("ring:open", (e) => {
-      setId(e.payload.kind);
-      setFiles(e.payload.files);
-      setHover(EMPTY_HOVER);
-      setPulse(null);
-      setClosing(false);
-      setSessionKey((k) => k + 1);
-      setOpen(true);
-    });
-    const u2 = listen<RingPayload>("ring:update", (e) => {
-      setId(e.payload.kind);
-      setFiles(e.payload.files);
-    });
-    const u3 = listen<HoverState>("ring:hover", (e) => {
-      setHover((prev) => (prev.slot === e.payload.slot && prev.parent === e.payload.parent && prev.sub === e.payload.sub ? prev : e.payload));
-    });
-    const u4 = listen("ring:close", () => {
-      setOpen(false);
-      setClosing(false);
-      setPulse(null);
-      setHover(EMPTY_HOVER);
-    });
-    const u5 = listen<{ x: number; y: number }>("ring:pulse", (e) => {
-      setClosing(true);
-      setPulse({ id: Date.now() + Math.random(), x: e.payload.x, y: e.payload.y });
-    });
+    let cancelled = false;
+    const unlisteners: Array<() => void> = [];
+
+    const add = (p: Promise<() => void>) => {
+      p.then((fn) => {
+        if (cancelled) fn();
+        else unlisteners.push(fn);
+      });
+    };
+
+    add(
+      listen<RingPayload>("ring:open", (e) => {
+        setId(e.payload.kind);
+        setFiles(e.payload.files);
+        setHover(EMPTY_HOVER);
+        setPulse(null);
+        setClosing(false);
+        setSessionKey((k) => k + 1);
+        setOpen(true);
+      }),
+    );
+    add(
+      listen<RingPayload>("ring:update", (e) => {
+        setId(e.payload.kind);
+        setFiles(e.payload.files);
+      }),
+    );
+    add(
+      listen<HoverState>("ring:hover", (e) => {
+        setHover((prev) =>
+          prev.slot === e.payload.slot &&
+          prev.parent === e.payload.parent &&
+          prev.sub === e.payload.sub
+            ? prev
+            : e.payload,
+        );
+      }),
+    );
+    add(
+      listen("ring:close", () => {
+        setOpen(false);
+        setClosing(false);
+        setPulse(null);
+        setHover(EMPTY_HOVER);
+      }),
+    );
+    add(
+      listen<{ x: number; y: number }>("ring:pulse", (e) => {
+        setClosing(true);
+        setPulse({ id: Date.now() + Math.random(), x: e.payload.x, y: e.payload.y });
+      }),
+    );
+
     return () => {
-      u1.then((f) => f());
-      u2.then((f) => f());
-      u3.then((f) => f());
-      u4.then((f) => f());
-      u5.then((f) => f());
+      cancelled = true;
+      for (const fn of unlisteners) fn();
     };
   }, []);
 
