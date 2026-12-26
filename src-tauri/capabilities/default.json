@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "enables the default permissions",
-  "windows": ["main", "ring", "editor", "toast", "float", "eyedropper"],
+  "windows": ["main", "ring", "editor", "toast", "float", "eyedropper", "voice"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging"

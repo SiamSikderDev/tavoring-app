@@ -3,6 +3,7 @@ mod downloader;
 mod eyedropper;
 mod selection;
 mod tools;
+mod voice;
 
 use rdev::{listen, Button, EventType, Key};
 use selection::FileInfo;
@@ -262,6 +263,10 @@ fn compute_hover(kind: &str, prev_parent: Option<usize>, dx: f64, dy: f64) -> Ho
     HoverState::default()
 }
 
+static RING_OPEN_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SYNTHETIC_CLICK_GUARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static GLOBAL_INPUT: std::sync::OnceLock<Arc<Mutex<Input>>> = std::sync::OnceLock::new();
+
 fn show_ring(app: &AppHandle, payload: RingPayload, x: f64, y: f64) -> f64 {
     if let Some(w) = app.get_webview_window("ring") {
         let s = w.scale_factor().unwrap_or(1.0);
@@ -270,6 +275,7 @@ fn show_ring(app: &AppHandle, payload: RingPayload, x: f64, y: f64) -> f64 {
             (y - RING_CY * s) as i32,
         ));
         RING_OPEN_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let _ = w.set_ignore_cursor_events(false);
         let _ = w.show();
         let _ = w.set_always_on_top(true);
         let _ = app.emit("ring:open", payload);
@@ -278,12 +284,14 @@ fn show_ring(app: &AppHandle, payload: RingPayload, x: f64, y: f64) -> f64 {
     1.0
 }
 
-static RING_OPEN_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 fn hide_ring(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("ring") {
-        let _ = app.emit("ring:close", ());
+        let was_visible = w.is_visible().unwrap_or(true);
+        let _ = w.set_ignore_cursor_events(true);
         let _ = w.hide();
+        if was_visible {
+            let _ = app.emit("ring:close", ());
+        }
     }
 }
 
@@ -618,6 +626,161 @@ mod win_keys {
     }
 }
 
+/// Low-level Windows mouse hook dedicated to suppressing the browser's built-in right-click
+/// context menu on `Alt + Right-Click` (rdev is passive and cannot swallow events).
+#[cfg(target_os = "windows")]
+mod win_rclick_suppress {
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::Sender;
+    use std::sync::OnceLock;
+
+    const WH_MOUSE_LL: i32 = 14;
+    const WM_RBUTTONDOWN: usize = 0x0204;
+    const WM_RBUTTONUP: usize = 0x0205;
+    const LLMHF_INJECTED: u32 = 0x00000001;
+
+    #[repr(C)]
+    struct POINT {
+        x: i32,
+        y: i32,
+    }
+
+    #[repr(C)]
+    struct MSLLHOOKSTRUCT {
+        pt: POINT,
+        mouse_data: u32,
+        flags: u32,
+        time: u32,
+        extra_info: usize,
+    }
+
+    #[repr(C)]
+    struct MSG {
+        hwnd: *mut c_void,
+        message: u32,
+        w_param: usize,
+        l_param: isize,
+        time: u32,
+        pt: POINT,
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SetWindowsHookExW(
+            id_hook: i32,
+            lpfn: Option<unsafe extern "system" fn(i32, usize, isize) -> isize>,
+            hmod: *mut c_void,
+            dw_thread_id: u32,
+        ) -> *mut c_void;
+        fn CallNextHookEx(hhk: *mut c_void, n_code: i32, w_param: usize, l_param: isize) -> isize;
+        fn GetMessageW(lp_msg: *mut MSG, hwnd: *mut c_void, min: u32, max: u32) -> i32;
+        fn TranslateMessage(lp_msg: *const MSG) -> i32;
+        fn DispatchMessageW(lp_msg: *const MSG) -> isize;
+    }
+
+    static SUPPRESSING_RCLICK: AtomicBool = AtomicBool::new(false);
+    static TX: OnceLock<Sender<(f64, f64)>> = OnceLock::new();
+
+    unsafe extern "system" fn hook_proc(n_code: i32, w_param: usize, l_param: isize) -> isize {
+        if n_code >= 0 && l_param != 0 {
+            let info = unsafe { &*(l_param as *const MSLLHOOKSTRUCT) };
+            if (info.flags & LLMHF_INJECTED) == 0 {
+                if w_param == WM_RBUTTONDOWN {
+                    if super::win_keys::is_down(0x12) && crate::downloader::is_foreground_browser() {
+                        SUPPRESSING_RCLICK.store(true, Ordering::SeqCst);
+                        if let Some(tx) = TX.get() {
+                            let _ = tx.send((info.pt.x as f64, info.pt.y as f64));
+                        }
+                        return 1; // Suppress WM_RBUTTONDOWN so browser context menu never opens
+                    }
+                } else if w_param == WM_RBUTTONUP {
+                    if SUPPRESSING_RCLICK.swap(false, Ordering::SeqCst) {
+                        return 1; // Suppress matching WM_RBUTTONUP even if Alt was released early
+                    }
+                }
+            }
+        }
+        unsafe { CallNextHookEx(std::ptr::null_mut(), n_code, w_param, l_param) }
+    }
+
+    pub fn spawn(tx: Sender<(f64, f64)>) {
+        let _ = TX.set(tx);
+        std::thread::spawn(move || unsafe {
+            let _hook = SetWindowsHookExW(WH_MOUSE_LL, Some(hook_proc), std::ptr::null_mut(), 0);
+            let mut msg: MSG = std::mem::zeroed();
+            while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        });
+    }
+}
+
+fn open_download_ring(app: &AppHandle, state: &Arc<Mutex<Input>>, click_x: f64, click_y: f64) {
+    let open_gen = {
+        let mut s = state.lock().unwrap();
+        if s.open {
+            return;
+        }
+        let initial_files = vec![FileInfo {
+            path: String::new(),
+            name: "Detecting…".into(),
+            size: 0,
+        }];
+        s.open = true;
+        s.x = click_x;
+        s.y = click_y;
+        s.origin_x = click_x;
+        s.origin_y = click_y;
+        s.hover = HoverState::default();
+        s.kind = "download".into();
+        s.files = initial_files.clone();
+        let payload = RingPayload {
+            kind: "download".into(),
+            files: initial_files,
+        };
+        s.scale = show_ring(app, payload, click_x, click_y);
+        RING_OPEN_GEN.load(std::sync::atomic::Ordering::SeqCst)
+    };
+
+    let app_bg = app.clone();
+    let state_bg = Arc::clone(state);
+    std::thread::spawn(move || {
+        let detected = downloader::detect_browser_url_no_menu(Some(click_x), Some(click_y));
+        let files = if let Some(url) = detected {
+            let label = downloader::platform_label(&url).to_string();
+            vec![FileInfo {
+                path: url,
+                name: label,
+                size: 0,
+            }]
+        } else {
+            vec![FileInfo {
+                path: String::new(),
+                name: "Web Video".into(),
+                size: 0,
+            }]
+        };
+        let mut s = state_bg.lock().unwrap();
+        if s.open
+            && s.kind == "download"
+            && RING_OPEN_GEN.load(std::sync::atomic::Ordering::SeqCst) == open_gen
+        {
+            s.files = files.clone();
+            if let Some(w) = app_bg.get_webview_window("ring") {
+                let _ = w.emit(
+                    "ring:update",
+                    RingPayload {
+                        kind: "download".into(),
+                        files,
+                    },
+                );
+            }
+        }
+    });
+}
+
 fn close_and_trigger(app: &AppHandle, s: &mut Input) {
     s.open = false;
     s.meta = false;
@@ -654,6 +817,8 @@ fn close_and_trigger(app: &AppHandle, s: &mut Input) {
             };
 
             if let Some(w) = app.get_webview_window("ring") {
+                // Immediately make overlay click-through during the 420ms wave so it can NEVER be double-clicked or stay blocking
+                let _ = w.set_ignore_cursor_events(true);
                 let _ = w.emit("ring:pulse", serde_json::json!({ "x": px, "y": py }));
             }
             let open_gen = RING_OPEN_GEN.load(std::sync::atomic::Ordering::SeqCst);
@@ -676,7 +841,25 @@ fn close_and_trigger(app: &AppHandle, s: &mut Input) {
 /// - Win + Alt -> Quick Tools ring
 /// - Moving the cursor highlights wedges & sub-ring options; releasing runs the hovered tool
 fn spawn_hook(app: AppHandle) {
-    let state = Arc::new(Mutex::new(Input::default()));
+    let state = GLOBAL_INPUT
+        .get_or_init(|| Arc::new(Mutex::new(Input::default())))
+        .clone();
+
+    // On Windows, install a dedicated low-level mouse hook that swallows Alt + Right-Click
+    // inside browsers so the browser's built-in context menu never opens alongside our ring.
+    #[cfg(target_os = "windows")]
+    {
+        let (tx, rx) = std::sync::mpsc::channel::<(f64, f64)>();
+        let app_dl = app.clone();
+        let state_dl = Arc::clone(&state);
+        std::thread::spawn(move || {
+            while let Ok((cx, cy)) = rx.recv() {
+                open_download_ring(&app_dl, &state_dl, cx, cy);
+            }
+        });
+        win_rclick_suppress::spawn(tx);
+    }
+
     std::thread::spawn(move || {
         let res = listen(move |ev| {
             let mut s = state.lock().unwrap();
@@ -685,6 +868,16 @@ fn spawn_hook(app: AppHandle) {
                     s.x = x;
                     s.y = y;
                     if s.open {
+                        // Self-heal if Alt KeyRelease was swallowed by UAC/Start Menu so the ring can NEVER freeze open
+                        #[cfg(target_os = "windows")]
+                        if s.kind != "download" {
+                            let (alt_down, _, _, _) = win_keys::live_mods();
+                            if !alt_down {
+                                s.alt = false;
+                                close_and_trigger(&app, &mut s);
+                                return;
+                            }
+                        }
                         let scale = if s.scale > 0.0 { s.scale } else { 1.0 };
                         let next = compute_hover(
                             &s.kind,
@@ -701,75 +894,47 @@ fn spawn_hook(app: AppHandle) {
                     }
                 }
                 EventType::ButtonPress(Button::Left) => {
+                    if SYNTHETIC_CLICK_GUARD.load(std::sync::atomic::Ordering::SeqCst) {
+                        return;
+                    }
                     s.mouse_down = true;
-                    if s.open && s.kind == "download" {
+                    if s.open && (s.kind == "download" || s.kind == "quick") {
                         close_and_trigger(&app, &mut s);
                     }
                 }
                 EventType::ButtonRelease(Button::Left) => {
+                    if SYNTHETIC_CLICK_GUARD.load(std::sync::atomic::Ordering::SeqCst) {
+                        return;
+                    }
                     s.mouse_down = false;
                     if s.open && s.kind != "quick" && s.kind != "download" {
                         close_and_trigger(&app, &mut s);
                     }
                 }
                 EventType::ButtonPress(Button::Right) => {
-                    #[cfg(target_os = "windows")]
-                    let alt_down = {
-                        let (a, c, w, m) = win_keys::live_mods();
-                        s.alt = a;
-                        s.ctrl = c;
-                        s.meta = w;
-                        s.mouse_down = m;
-                        a
-                    };
                     #[cfg(not(target_os = "windows"))]
-                    let alt_down = s.alt;
-
-                    if alt_down && !s.open && downloader::is_foreground_browser() {
-                        // Detect exact video URL BEFORE showing the ring overlay so:
-                        // 1) TavoRing never blocks X's "Copy video address" right-click menu from being clicked
-                        // 2) The ring opens with the exact /status/<id> URL already populated (zero race condition)
-                        let app_bg = app.clone();
-                        let state_bg = Arc::clone(&state);
+                    if s.alt && !s.open && downloader::is_foreground_browser() {
                         let click_x = s.x;
                         let click_y = s.y;
-                        std::thread::spawn(move || {
-                            let detected = downloader::detect_browser_url_at(Some(click_x), Some(click_y));
-                            let files = if let Some(url) = detected {
-                                let label = downloader::platform_label(&url).to_string();
-                                vec![FileInfo {
-                                    path: url,
-                                    name: label,
-                                    size: 0,
-                                }]
-                            } else {
-                                vec![FileInfo {
-                                    path: String::new(),
-                                    name: "Web Video".into(),
-                                    size: 0,
-                                }]
-                            };
-                            let mut s = state_bg.lock().unwrap();
-                            if !s.open {
-                                s.open = true;
-                                s.origin_x = click_x;
-                                s.origin_y = click_y;
-                                s.hover = HoverState::default();
-                                s.kind = "download".into();
-                                s.files = files.clone();
-                                let payload = RingPayload {
-                                    kind: "download".into(),
-                                    files,
-                                };
-                                s.scale = show_ring(&app_bg, payload, click_x, click_y);
-                            }
-                        });
+                        drop(s);
+                        open_download_ring(&app, &state, click_x, click_y);
                     }
                 }
                 EventType::ButtonRelease(Button::Right) => {
-                    // Download ring stays open on Alt + Right-Click; left-click picks a petal or closes it.
+                    // Download ring stays open on Alt + Right-Click; left-click picks a petal or Esc closes it.
                 }
                 EventType::KeyPress(k) => {
+                    if SYNTHETIC_CLICK_GUARD.load(std::sync::atomic::Ordering::SeqCst) {
+                        return;
+                    }
+                    if k == Key::Escape && s.open {
+                        s.open = false;
+                        s.meta = false;
+                        s.ctrl = false;
+                        s.hover = HoverState::default();
+                        hide_ring(&app);
+                        return;
+                    }
                     match k {
                         Key::Alt | Key::AltGr => s.alt = true,
                         Key::ControlLeft | Key::ControlRight => s.ctrl = true,
@@ -793,6 +958,37 @@ fn spawn_hook(app: AppHandle) {
                     #[cfg(not(target_os = "windows"))]
                     let (alt_down, ctrl_down, meta_down, mouse_down) =
                         (s.alt, s.ctrl, s.meta, s.mouse_down);
+
+                    // Dynamic Notch global hotkey: Ctrl + Space toggles Now Playing / File Search Notch
+                    // IMPORTANT: Always dispatch show/emit on a background thread so WH_KEYBOARD_LL never blocks!
+                    if !s.open {
+                        let real_ctrl_down = {
+                            #[cfg(target_os = "windows")]
+                            {
+                                win_keys::is_down(0xA2) || win_keys::is_down(0xA3)
+                            }
+                            #[cfg(not(target_os = "windows"))]
+                            {
+                                ctrl_down
+                            }
+                        };
+
+                        if k == Key::Space && real_ctrl_down && !alt_down && !meta_down {
+                            let app_v = app.clone();
+                            std::thread::spawn(move || {
+                                if let Some(w) = app_v.get_webview_window("voice") {
+                                    if w.is_visible().unwrap_or(false) {
+                                        voice::hide_voice_island(&app_v);
+                                        let _ = app_v.emit("notch:close", ());
+                                        return;
+                                    }
+                                }
+                                voice::show_voice_island(&app_v, true);
+                                let _ = app_v.emit("notch:open_mode", serde_json::json!({ "mode": "media" }));
+                            });
+                            return;
+                        }
+                    }
 
                     if alt_down && !s.open {
                         // Ctrl+Alt or Drag+Alt takes priority for files; Win+Alt (without Ctrl) opens Quick Tools.
@@ -868,6 +1064,14 @@ fn spawn_hook(app: AppHandle) {
 
 #[tauri::command]
 fn close_ring(app: AppHandle) {
+    if let Some(st) = GLOBAL_INPUT.get() {
+        if let Ok(mut s) = st.lock() {
+            s.open = false;
+            s.meta = false;
+            s.ctrl = false;
+            s.hover = HoverState::default();
+        }
+    }
     hide_ring(&app);
 }
 
@@ -1298,6 +1502,132 @@ fn pick_download_folder() -> Option<String> {
 }
 
 #[tauri::command]
+fn voice_hide_island(app: AppHandle) {
+    voice::hide_voice_island(&app);
+}
+
+#[tauri::command]
+fn voice_open_path(path: String) {
+    voice::open_path_in_os(&path);
+}
+
+#[tauri::command]
+fn notch_reveal_path(path: String) {
+    voice::reveal_path_in_os(&path);
+}
+
+#[tauri::command]
+async fn notch_get_media() -> voice::NowPlayingInfo {
+    tauri::async_runtime::spawn_blocking(voice::get_now_playing_media)
+        .await
+        .unwrap_or_else(|_| voice::NowPlayingInfo {
+            has_media: false,
+            title: String::new(),
+            artist: String::new(),
+            is_playing: false,
+            thumbnail: None,
+        })
+}
+
+#[tauri::command]
+fn notch_get_battery() -> voice::BatteryInfo {
+    voice::get_battery_info()
+}
+
+#[tauri::command]
+fn notch_media_control(action: String) -> Result<String, String> {
+    tools::send_media_key(&action)
+}
+
+#[tauri::command]
+async fn notch_search_files(query: String) -> Vec<voice::FoundFile> {
+    tauri::async_runtime::spawn_blocking(move || voice::search_local_files(&query).0)
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn notch_open_ring_for_file(app: AppHandle, path: String) {
+    voice::hide_voice_island(&app);
+    let p = Path::new(&path);
+    let name = p
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.clone());
+    let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    let files = vec![FileInfo {
+        path: path.clone(),
+        name,
+        size,
+    }];
+    let kind = classify_files(&files).to_string();
+    let (x, y) = if let Some(lock) = GLOBAL_INPUT.get() {
+        if let Ok(inp) = lock.lock() {
+            (inp.x, inp.y)
+        } else {
+            (640.0, 360.0)
+        }
+    } else {
+        (640.0, 360.0)
+    };
+    let s = show_ring(
+        &app,
+        RingPayload {
+            kind: kind.clone(),
+            files: files.clone(),
+        },
+        x,
+        y,
+    );
+    if let Some(lock) = GLOBAL_INPUT.get() {
+        if let Ok(mut inp) = lock.lock() {
+            inp.open = true;
+            inp.origin_x = x;
+            inp.origin_y = y;
+            inp.scale = s;
+            inp.kind = kind;
+            inp.files = files;
+            inp.hover = HoverState::default();
+        }
+    }
+}
+
+#[tauri::command]
+fn notch_show_mode(app: AppHandle, mode: String) {
+    voice::show_voice_island(&app, true);
+    let _ = app.emit("notch:open_mode", serde_json::json!({ "mode": mode }));
+}
+
+#[tauri::command]
+fn notch_list_music() -> Vec<voice::StoredTrack> {
+    voice::list_music_tracks()
+}
+
+#[tauri::command]
+async fn notch_add_music(paths: Vec<String>) -> Vec<voice::StoredTrack> {
+    tauri::async_runtime::spawn_blocking(move || voice::add_music_tracks(paths))
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn notch_remove_music(id: String) -> Vec<voice::StoredTrack> {
+    voice::remove_music_track(&id)
+}
+
+#[tauri::command]
+async fn notch_browse_music(dir: Option<String>, query: Option<String>) -> voice::BrowseResult {
+    tauri::async_runtime::spawn_blocking(move || voice::browse_music_dir(dir, query))
+        .await
+        .unwrap_or_else(|_| voice::BrowseResult {
+            current_dir: String::new(),
+            parent_dir: None,
+            quick_dirs: vec![],
+            entries: vec![],
+        })
+}
+
+#[tauri::command]
 fn get_default_download_dir() -> String {
     downloader::default_download_dir().to_string_lossy().to_string()
 }
@@ -1342,7 +1672,20 @@ pub fn run() {
             download_web_video,
             cancel_web_download,
             pick_download_folder,
-            get_default_download_dir
+            get_default_download_dir,
+            voice_hide_island,
+            voice_open_path,
+            notch_reveal_path,
+            notch_get_media,
+            notch_get_battery,
+            notch_media_control,
+            notch_search_files,
+            notch_open_ring_for_file,
+            notch_show_mode,
+            notch_list_music,
+            notch_add_music,
+            notch_remove_music,
+            notch_browse_music
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {
@@ -1417,6 +1760,23 @@ pub fn run() {
             )
             .title("Colour Picker")
             .inner_size(156.0, 48.0)
+            .decorations(false)
+            .transparent(true)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .shadow(false)
+            .visible(false)
+            .focused(false)
+            .build()?;
+
+            WebviewWindowBuilder::new(
+                app,
+                "voice",
+                WebviewUrl::App("index.html?window=voice".into()),
+            )
+            .title("TavoRing Voice")
+            .inner_size(780.0, 480.0)
             .decorations(false)
             .transparent(true)
             .always_on_top(true)

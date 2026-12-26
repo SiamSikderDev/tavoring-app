@@ -2110,7 +2110,7 @@ fn open_task_view() -> Result<String, String> {
     Err("Not supported on this OS".into())
 }
 
-fn send_media_key(action: &str) -> Result<String, String> {
+pub fn send_media_key(action: &str) -> Result<String, String> {
     #[cfg(target_os = "windows")]
     {
         let (vk, label) = match action {

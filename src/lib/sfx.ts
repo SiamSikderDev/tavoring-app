@@ -46,6 +46,8 @@ let enabled = (() => {
 })();
 
 let lastDetentAt = 0;
+let lastOpenAt = 0;
+let lastCloseAt = 0;
 
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (e) => {
@@ -100,18 +102,24 @@ export function warmupSfx(): void {
 export const sfx = {
   /** Ring appearance: @soundcn/drop-002 */
   ringOpen() {
+    const now = performance.now();
+    if (now - lastOpenAt < 160) return;
+    lastOpenAt = now;
     fire(drop002Sound.dataUri, 0.34, 1.0);
   },
 
   /** Ring close: @soundcn/drop-004 */
   ringClose() {
+    const now = performance.now();
+    if (now - lastCloseAt < 160) return;
+    lastCloseAt = now;
     fire(drop004Sound.dataUri, 0.32, 1.0);
   },
 
   /** Ring main buttons (petals): @soundcn/click-003 */
   ringPetal() {
     const now = performance.now();
-    if (now - lastDetentAt < 35) return;
+    if (now - lastDetentAt < 65) return;
     lastDetentAt = now;
     fire(click003Sound.dataUri, 0.32, 1.0);
   },
@@ -119,7 +127,7 @@ export const sfx = {
   /** Ring sub buttons (sub-ring pills): @soundcn/click-002 */
   ringSub() {
     const now = performance.now();
-    if (now - lastDetentAt < 35) return;
+    if (now - lastDetentAt < 65) return;
     lastDetentAt = now;
     fire(click002Sound.dataUri, 0.32, 1.0);
   },

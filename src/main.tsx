@@ -7,6 +7,7 @@ import EditorWindow from './EditorWindow.tsx'
 import ToastWindow from './ToastWindow.tsx'
 import FloatWindow from './FloatWindow.tsx'
 import EyedropperWindow from './EyedropperWindow.tsx'
+import VoiceIslandWindow from './VoiceIslandWindow.tsx'
 import { installGlobalButtonSfx, warmupSfx } from '@/lib/sfx'
 import { initTheme } from '@/lib/theme'
 
@@ -28,6 +29,8 @@ createRoot(document.getElementById('root')!).render(
       <FloatWindow />
     ) : win === 'eyedropper' ? (
       <EyedropperWindow />
+    ) : win === 'voice' ? (
+      <VoiceIslandWindow />
     ) : (
       <App />
     )}

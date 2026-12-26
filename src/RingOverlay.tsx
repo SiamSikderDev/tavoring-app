@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { invoke } from "@tauri-apps/api/core";
 import { RINGS, type RingId } from "@/lib/rings";
 import { RadialMenu, type HoverState, type WavePulse } from "@/components/RadialMenu";
 
@@ -22,12 +21,14 @@ function formatBytes(n: number) {
 
 const EMPTY_HOVER: HoverState = { slot: null, parent: null, sub: null };
 
-/** Compact overlay window; positioned and driven by the Rust global hook. */
+/** Compact overlay window; positioned and driven entirely by the Rust global hook (single source of truth). */
 export default function RingOverlay() {
   const [id, setId] = useState<RingId>("photo");
   const [files, setFiles] = useState<FileInfo[]>([]);
   const [hover, setHover] = useState<HoverState>(EMPTY_HOVER);
   const [open, setOpen] = useState(false);
+  const [closing, setClosing] = useState(false);
+  const [sessionKey, setSessionKey] = useState(0);
   const [pulse, setPulse] = useState<WavePulse | null>(null);
 
   useEffect(() => {
@@ -35,18 +36,26 @@ export default function RingOverlay() {
       setId(e.payload.kind);
       setFiles(e.payload.files);
       setHover(EMPTY_HOVER);
+      setPulse(null);
+      setClosing(false);
+      setSessionKey((k) => k + 1);
       setOpen(true);
     });
     const u2 = listen<RingPayload>("ring:update", (e) => {
       setId(e.payload.kind);
       setFiles(e.payload.files);
     });
-    const u3 = listen<HoverState>("ring:hover", (e) => setHover(e.payload));
+    const u3 = listen<HoverState>("ring:hover", (e) => {
+      setHover((prev) => (prev.slot === e.payload.slot && prev.parent === e.payload.parent && prev.sub === e.payload.sub ? prev : e.payload));
+    });
     const u4 = listen("ring:close", () => {
       setOpen(false);
+      setClosing(false);
+      setPulse(null);
       setHover(EMPTY_HOVER);
     });
     const u5 = listen<{ x: number; y: number }>("ring:pulse", (e) => {
+      setClosing(true);
       setPulse({ id: Date.now() + Math.random(), x: e.payload.x, y: e.payload.y });
     });
     return () => {
@@ -58,38 +67,29 @@ export default function RingOverlay() {
     };
   }, []);
 
-  const select = (toolId: string) => {
-    const needsInstantHide =
-      toolId === "q.shot" || toolId === "q.color" || toolId === "q.utils";
-    if (needsInstantHide) {
-      invoke("close_ring");
-      invoke("run_tool", { toolId, paths: files.map((f) => f.path) });
-      return;
-    }
-    // Run tool immediately, let the 420ms chromatic distortion wave sweep across the ring before hiding
-    invoke("run_tool", { toolId, paths: files.map((f) => f.path) });
-    window.setTimeout(() => {
-      invoke("close_ring");
-    }, 420);
-  };
-
+  const ring = RINGS[id] ?? RINGS.photo;
   const totalSize = files.reduce((a, f) => a + f.size, 0);
   const fileName =
-    files.length === 1 ? files[0].name : files.length > 1 ? `${files.length} files` : RINGS[id].title;
+    files.length === 1 ? files[0].name : files.length > 1 ? `${files.length} files` : ring.title;
   const fileSize = files.length > 0 ? formatBytes(totalSize) : "";
 
   return (
     <div
       className="h-full w-full transition-all duration-100"
-      style={{ opacity: open ? 1 : 0, transform: open ? "scale(1)" : "scale(0.92)" }}
+      style={{
+        opacity: open ? 1 : 0,
+        transform: open ? "scale(1)" : "scale(0.92)",
+        pointerEvents: open && !closing ? "auto" : "none",
+      }}
     >
       <RadialMenu
-        ring={RINGS[id]}
+        ring={ring}
         fileName={fileName}
         fileSize={fileSize}
         hoverState={hover}
         externalPulse={pulse}
-        onSelect={select}
+        isActive={open && !closing}
+        resetKey={sessionKey}
       />
     </div>
   );

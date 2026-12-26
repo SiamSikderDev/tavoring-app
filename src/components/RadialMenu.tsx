@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { Ring } from "@/lib/rings";
 import { sfx } from "@/lib/sfx";
 import { useTheme, useAccent } from "@/lib/theme";
@@ -103,6 +103,10 @@ interface Props {
   hoverState?: HoverState;
   /** Optional external wave pulse triggered from Rust hook release/click. */
   externalPulse?: WavePulse | null;
+  /** When false (e.g. overlay hidden/closing), suppress hover SFX and clicks. */
+  isActive?: boolean;
+  /** Incremented on ring:open to clear stale wave animations. */
+  resetKey?: number;
   onSelect?: (toolId: string) => void;
 }
 
@@ -112,28 +116,54 @@ export function RadialMenu({
   fileSize = "2.4 MB",
   hoverState,
   externalPulse,
+  isActive = true,
+  resetKey = 0,
   onSelect,
 }: Props) {
   const [local, setLocal] = useState<HoverState>({ slot: null, parent: null, sub: null });
   const [waves, setWaves] = useState<WavePulse[]>([]);
   const [popping, setPopping] = useState(false);
+  const uid = useId().replace(/:/g, "");
+  const donutClipId = `tavoring-donut-clip-${uid}`;
+  const prismRimId = `tavoring-prism-rim-${uid}`;
+  const liquidBlurId = `tavoring-liquid-blur-${uid}`;
+  const controlled = hoverState !== undefined;
   const h = hoverState ?? local;
   const prevHover = useRef<HoverState>({ slot: null, parent: null, sub: null });
+  const timersRef = useRef<number[]>([]);
   const isLight = useTheme() === "light";
   const { accent, accentInk } = useAccent();
 
+  const clearTimers = () => {
+    for (const t of timersRef.current) window.clearTimeout(t);
+    timersRef.current = [];
+  };
+
+  useEffect(() => {
+    return () => clearTimers();
+  }, []);
+
+  useEffect(() => {
+    clearTimers();
+    setWaves([]);
+    setPopping(false);
+    prevHover.current = { slot: null, parent: null, sub: null };
+  }, [resetKey]);
+
   const triggerWave = (x: number, y: number) => {
     const id = Date.now() + Math.random();
-    setWaves((prev) => [...prev.slice(-2), { id, x, y }]);
+    setWaves((prev) => [...prev.slice(-1), { id, x, y }]);
     setPopping(true);
-    window.setTimeout(() => setPopping(false), 380);
-    window.setTimeout(() => {
+    const t1 = window.setTimeout(() => setPopping(false), 380);
+    const t2 = window.setTimeout(() => {
       setWaves((prev) => prev.filter((w) => w.id !== id));
-    }, 620);
+    }, 600);
+    timersRef.current.push(t1, t2);
   };
 
   useEffect(() => {
     if (externalPulse) {
+      sfx.select();
       triggerWave(externalPulse.x, externalPulse.y);
     }
   }, [externalPulse?.id]);
@@ -151,13 +181,15 @@ export function RadialMenu({
 
   useEffect(() => {
     const prev = prevHover.current;
-    if (h.sub !== null && h.sub !== prev.sub) {
-      sfx.ringSub();
-    } else if (h.slot !== null && h.slot !== prev.slot) {
-      sfx.ringPetal();
+    if (isActive) {
+      if (h.sub !== null && h.sub !== prev.sub) {
+        sfx.ringSub();
+      } else if (h.slot !== null && h.slot !== prev.slot && h.sub === null) {
+        sfx.ringPetal();
+      }
     }
     prevHover.current = h;
-  }, [h.slot, h.parent, h.sub]);
+  }, [h.slot, h.parent, h.sub, isActive]);
 
   const activeTool = h.slot === null ? null : ring.tools[h.slot];
   const parentTool = h.parent === null ? null : ring.tools[h.parent];
@@ -179,11 +211,11 @@ export function RadialMenu({
       >
         <defs>
           {/* Clip path matching the exact hollow donut shell so the chromatic wave hugs the ring */}
-          <clipPath id="tavoring-donut-clip" clipPathUnits="userSpaceOnUse">
+          <clipPath id={donutClipId} clipPathUnits="userSpaceOnUse">
             <path d={SHELL_DONUT_PATH} clipRule="evenodd" />
           </clipPath>
           {/* Iridescent prismatic rim gradient (Lime -> Cyan -> Violet -> Coral -> Gold -> Lime) */}
-          <linearGradient id="tavoring-prism-rim" x1="0%" y1="0%" x2="100%" y2="100%">
+          <linearGradient id={prismRimId} x1="0%" y1="0%" x2="100%" y2="100%">
             <stop offset="0%" stopColor={accent} />
             <stop offset="28%" stopColor="#38BDF8" />
             <stop offset="56%" stopColor="#A855F7" />
@@ -191,7 +223,7 @@ export function RadialMenu({
             <stop offset="100%" stopColor={accent} />
           </linearGradient>
           {/* Subtle liquid optical displacement filter during wavefront */}
-          <filter id="tavoring-liquid-blur" x="-20%" y="-20%" width="140%" height="140%">
+          <filter id={liquidBlurId} x="-20%" y="-20%" width="140%" height="140%">
             <feGaussianBlur stdDeviation="3.5" />
           </filter>
         </defs>
@@ -212,7 +244,7 @@ export function RadialMenu({
               fill={isHot ? accent : petalIdleFill}
               style={{ cursor: "pointer", transition: "fill 90ms ease-out" }}
               onMouseEnter={() =>
-                !hoverState &&
+                !controlled &&
                 setLocal({
                   slot: i,
                   parent: tool.subs?.length ? i : null,
@@ -220,7 +252,9 @@ export function RadialMenu({
                 })
               }
               onClick={() => {
-                sfx.ringPetal();
+                // When controlled by Rust global hook (RingOverlay), Rust handles clicks as single source of truth
+                if (controlled || !isActive) return;
+                sfx.select();
                 triggerWave(px, py);
                 onSelect?.(tool.id);
               }}
@@ -236,16 +270,16 @@ export function RadialMenu({
               cy={RING_CY}
               r={SHELL_R - 1.5}
               fill="none"
-              stroke="url(#tavoring-prism-rim)"
+              stroke={`url(#${prismRimId})`}
               className="ring-rim-prism"
-              filter="url(#tavoring-liquid-blur)"
+              filter={`url(#${liquidBlurId})`}
             />
             <circle
               cx={RING_CX}
               cy={RING_CY}
               r={SHELL_R - 1}
               fill="none"
-              stroke="url(#tavoring-prism-rim)"
+              stroke={`url(#${prismRimId})`}
               className="ring-rim-prism"
             />
             <circle
@@ -253,7 +287,7 @@ export function RadialMenu({
               cy={RING_CY}
               r={HOLE_R + 1}
               fill="none"
-              stroke="url(#tavoring-prism-rim)"
+              stroke={`url(#${prismRimId})`}
               className="ring-rim-prism"
             />
           </g>
@@ -264,7 +298,7 @@ export function RadialMenu({
       {waves.length > 0 && (
         <div
           className="pointer-events-none absolute inset-0"
-          style={{ clipPath: "url(#tavoring-donut-clip)" }}
+          style={{ clipPath: `url(#${donutClipId})` }}
         >
           {waves.map((w) => (
             <div key={w.id} className="absolute inset-0">
@@ -333,9 +367,10 @@ export function RadialMenu({
             <button
               key={sub.id}
               data-sfx="none"
-              onMouseEnter={() => !hoverState && setLocal({ slot: h.parent, parent: h.parent, sub: idx })}
+              onMouseEnter={() => !controlled && setLocal({ slot: h.parent, parent: h.parent, sub: idx })}
               onClick={() => {
-                sfx.ringSub();
+                if (controlled || !isActive) return;
+                sfx.select();
                 triggerWave(sx, sy);
                 onSelect?.(sub.id);
               }}

@@ -14,6 +14,7 @@ import {
   Keyboard,
   Layers,
   LayoutGrid,
+  Music,
   MoreHorizontal,
   Plus,
   Search,
@@ -356,12 +357,9 @@ export default function App() {
               {sfxOn ? <Volume2 size={16} /> : <VolumeX size={16} />}
             </button>
             <button
-              onClick={() => {
-                setNav("overview");
-                setTimeout(() => searchRef.current?.focus(), 50);
-              }}
+              onClick={() => invoke("notch_show_mode", { mode: "search" })}
               className="flex h-10 w-10 items-center justify-center rounded-full bg-[#1E1F22] text-[#F6F7F9] transition-colors hover:bg-[#26272B]"
-              title="Search recent outputs"
+              title="Search & preview files in Dynamic Notch"
             >
               <Search size={16} />
             </button>
@@ -372,6 +370,15 @@ export default function App() {
             >
               <Bell size={16} />
             </button>
+            <button
+              onClick={() => invoke("notch_show_mode", { mode: "media" })}
+              className="flex items-center gap-2 rounded-full bg-[#D7FF66] px-5 py-2.5 text-[13px] font-semibold text-[#111214] transition-transform hover:scale-[1.02]"
+              title="Open Dynamic Notch (Ctrl + Space)"
+            >
+              <Music size={14} />
+              <span>Notch</span>
+            </button>
+
             <button
               onClick={() => setNav("shortcuts")}
               className="flex h-10 w-10 items-center justify-center rounded-full border-2 border-[#8B7CFF] bg-[#1E1F22] text-[#F6F7F9] transition-colors hover:bg-[#26272B]"

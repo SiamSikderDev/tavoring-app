@@ -250,14 +250,26 @@ pub fn is_foreground_browser() -> bool {
 /// under `(click_x, click_y)` via X's "Copy video address" menu item or Chromium UIA hyperlink proximity.
 /// Also cleanly dismisses the browser's native right-click menu after reading.
 pub fn detect_browser_url_at(click_x: Option<f64>, click_y: Option<f64>) -> Option<String> {
+    detect_browser_url_internal(click_x, click_y, true)
+}
+
+/// Same as `detect_browser_url_at` but never clicks context-menu items or sends Escape.
+/// Used when the native browser context menu has already been suppressed by `WH_MOUSE_LL`.
+pub fn detect_browser_url_no_menu(click_x: Option<f64>, click_y: Option<f64>) -> Option<String> {
+    detect_browser_url_internal(click_x, click_y, false)
+}
+
+fn detect_browser_url_internal(click_x: Option<f64>, click_y: Option<f64>, use_menu: bool) -> Option<String> {
     #[cfg(target_os = "windows")]
     {
         let cx = click_x.unwrap_or(-1.0).round() as i32;
         let cy = click_y.unwrap_or(-1.0).round() as i32;
+        let use_menu_ps = if use_menu { "$true" } else { "$false" };
         let ps = format!(
             r#"
 $clickX = {cx}
 $clickY = {cy}
+$useMenu = {use_menu_ps}
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 Add-Type @"
 using System;
@@ -321,16 +333,16 @@ if ($hwnd -ne [IntPtr]::Zero) {{
     }}
   }}
 
-  # If address bar is already a direct video/post URL, dismiss menu & return immediately
+  # If address bar is already a direct video/post URL, dismiss menu (only if opened) & return immediately
   if (Is-DirectVideoUrl $addrUrl) {{
-    if ($clickX -ge 0) {{ Dismiss-Menu }}
+    if ($useMenu -and $clickX -ge 0) {{ Dismiss-Menu }}
     Write-Output $addrUrl
     exit 0
   }}
 
   # 2. Feed / timeline page (e.g. x.com/, x.com/home, profile, explore, YouTube home, Instagram feed):
-  #    Find X's "Copy video address" (MenuItem or inner Text) and click it cleanly
-  if ($clickX -ge 0) {{
+  #    Find X's "Copy video address" (MenuItem or inner Text) and click it cleanly (only when menu is open)
+  if ($useMenu -and $clickX -ge 0) {{
     Start-Sleep -Milliseconds 120
     $condMenu = New-Object System.Windows.Automation.PropertyCondition(
       [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
@@ -371,9 +383,11 @@ if ($hwnd -ne [IntPtr]::Zero) {{
         }}
       }} catch {{}}
     }}
+  }}
 
-    # 3. Fallback: walk Chromium UIA Hyperlinks inside the browser window and pick the direct post/video link
-    #    whose bounding box is closest to ($clickX, $clickY)
+  # 3. Fallback: walk Chromium UIA Hyperlinks inside the browser window and pick the direct post/video link
+  #    whose bounding box is closest to ($clickX, $clickY)
+  if ($clickX -ge 0) {{
     $linkCond = New-Object System.Windows.Automation.PropertyCondition(
       [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
       [System.Windows.Automation.ControlType]::Hyperlink
@@ -402,7 +416,7 @@ if ($hwnd -ne [IntPtr]::Zero) {{
         }}
       }}
     }}
-    Dismiss-Menu
+    if ($useMenu) {{ Dismiss-Menu }}
     if ($bestUrl) {{
       Write-Output $bestUrl
       exit 0
